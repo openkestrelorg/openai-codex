@@ -1,5 +1,6 @@
 /// Whether command-source ChatGPT authentication has a compiled platform implementation.
-pub const COMMAND_AUTH_COMPILED_SUPPORTED: bool = cfg!(target_os = "macos");
+pub const COMMAND_AUTH_COMPILED_SUPPORTED: bool =
+    cfg!(any(target_os = "macos", target_os = "linux"));
 
 pub mod auth;
 pub mod auth_env_telemetry;

@@ -34,6 +34,7 @@ impl Drop for Environment {
 async fn selected_command_live_callback_uses_actual_rejection_and_refuses_missing_proof() {
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
     let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut env = Environment(Vec::new());
     for (key, value) in [
         (

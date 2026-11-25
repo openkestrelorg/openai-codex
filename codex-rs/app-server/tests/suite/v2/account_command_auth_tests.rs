@@ -6,6 +6,7 @@ use sha2::Digest;
 use std::os::unix::fs::PermissionsExt;
 
 async fn command_auth_server(home: &Path) -> Result<(TestAppServer, Vec<u8>)> {
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
     create_config_toml(
         home,
         CreateConfigTomlParams {

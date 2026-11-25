@@ -4,7 +4,6 @@ use super::*;
 use base64::Engine;
 use pretty_assertions::assert_eq;
 use sha2::Digest;
-use tempfile::TempDir;
 
 fn envelope(generation: u64) -> Envelope {
     let expiration = chrono::Utc::now().timestamp() + 3600;
@@ -45,7 +44,7 @@ fn command_envelope_rejects_wrong_identity_expiry_and_fingerprint() {
 #[test]
 fn command_store_is_atomic_read_only_and_rejects_native_overwrite() {
     use std::os::unix::fs::PermissionsExt;
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let record = envelope(2);
     let auth = record.auth().expect("auth");
     command_store::commit(home.path(), &record, &auth).expect("commit");
@@ -82,7 +81,7 @@ fn command_store_is_atomic_read_only_and_rejects_native_overwrite() {
 #[cfg(unix)]
 #[test]
 fn loss_of_owned_auth_is_not_a_fresh_logged_out_home() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let record = envelope(2);
     command_store::commit(home.path(), &record, &record.auth().expect("auth")).expect("commit");
     std::fs::remove_file(home.path().join("auth.json")).expect("simulate loss");
@@ -93,7 +92,7 @@ fn loss_of_owned_auth_is_not_a_fresh_logged_out_home() {
 #[cfg(unix)]
 #[test]
 fn command_owned_record_rejects_native_account_and_principal_divergence() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let record = envelope(2);
     command_store::commit(home.path(), &record, &record.auth().expect("auth")).expect("commit");
     let original: serde_json::Value =
@@ -121,7 +120,7 @@ fn command_owned_record_rejects_native_account_and_principal_divergence() {
 
 #[test]
 fn command_native_guard_preserves_unenrolled_repair_but_fences_owned_corruption() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let path = home.path().join("auth.json");
     std::fs::write(&path, "not valid json").expect("ordinary corrupt native state");
     assert!(command_store::refuse_native_write(home.path()).is_ok());
@@ -141,7 +140,7 @@ fn command_native_guard_preserves_unenrolled_repair_but_fences_owned_corruption(
 #[cfg(unix)]
 #[test]
 fn directory_auth_state_does_not_bypass_external_owner_marker() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let auth = home.path().join("auth.json");
     std::fs::create_dir(&auth).expect("invalid native file state");
     assert!(command_store::refuse_native_write(home.path()).is_ok());
@@ -161,7 +160,7 @@ fn directory_auth_state_does_not_bypass_external_owner_marker() {
 #[cfg(unix)]
 #[test]
 fn command_store_rejects_equal_generation_changes_and_source_epoch_changes() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let original = envelope(2);
     command_store::commit(home.path(), &original, &original.auth().expect("auth")).expect("commit");
     let before = std::fs::read(home.path().join("auth.json")).expect("owned bytes");
@@ -193,7 +192,7 @@ fn real_native_factory_save_and_compare_save_refuse_owned_state() -> anyhow::Res
     use super::super::AuthKeyringBackendKind;
     use super::super::storage::create_auth_storage;
     use codex_config::types::AuthCredentialsStoreMode;
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let record = envelope(1);
     let external = record.auth()?;
     commit(home.path(), &record, &external)?;
@@ -224,7 +223,7 @@ fn real_native_factory_save_and_compare_save_refuse_owned_state() -> anyhow::Res
 #[cfg(unix)]
 #[test]
 fn delayed_cache_guard_refuses_newer_durable_generation() -> anyhow::Result<()> {
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let first = envelope(1);
     commit(home.path(), &first, &first.auth()?)?;
     drop(locked_current(home.path(), &first)?);
@@ -238,7 +237,7 @@ fn delayed_cache_guard_refuses_newer_durable_generation() -> anyhow::Result<()> 
 #[cfg(unix)]
 #[test]
 fn mismatched_envelope_and_auth_cannot_create_durable_state() -> anyhow::Result<()> {
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let first = envelope(1);
     let other = envelope(2);
     assert!(commit(home.path(), &first, &other.auth()?).is_err());
@@ -260,7 +259,7 @@ fn mismatched_envelope_and_auth_cannot_create_durable_state() -> anyhow::Result<
 #[test]
 fn dangling_owner_marker_is_not_a_fresh_home_or_native_write_permission() -> anyhow::Result<()> {
     use std::os::unix::fs::symlink;
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     symlink(
         home.path().join("missing-marker"),
         home.path().join(".external-auth-owner.json"),
@@ -308,7 +307,7 @@ fn command_envelope_refuses_invalid_version_generation_and_empty_owner() {
 #[cfg(unix)]
 #[test]
 fn missing_owner_marker_recovers_only_for_the_exact_locked_generation() -> anyhow::Result<()> {
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let record = envelope(2);
     commit(home.path(), &record, &record.auth()?)?;
     std::fs::remove_file(home.path().join(".external-auth-owner.json"))?;
@@ -328,7 +327,7 @@ fn missing_owner_marker_recovers_only_for_the_exact_locked_generation() -> anyho
 #[cfg(unix)]
 #[test]
 fn present_corrupt_or_foreign_marker_refuses_read_and_cache_install() -> anyhow::Result<()> {
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let record = envelope(1);
     commit(home.path(), &record, &record.auth()?)?;
     let auth_before = std::fs::read(home.path().join("auth.json"))?;
@@ -356,7 +355,7 @@ fn present_corrupt_or_foreign_marker_refuses_read_and_cache_install() -> anyhow:
 #[cfg(unix)]
 #[test]
 fn reading_owned_payload_does_not_recreate_a_missing_marker() -> anyhow::Result<()> {
-    let home = TempDir::new()?;
+    let home = command_store::private_test_home()?;
     let record = envelope(1);
     commit(home.path(), &record, &record.auth()?)?;
     let marker = home.path().join(".external-auth-owner.json");
@@ -368,4 +367,129 @@ fn reading_owned_payload_does_not_recreate_a_missing_marker() -> anyhow::Result<
     recover_marker(home.path(), &record)?;
     assert!(marker.is_file());
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_command_store_refuses_nonprivate_home_before_any_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = command_store::private_test_home().expect("home");
+    let record = envelope(1);
+    for mode in [0o000, 0o755, 0o770, 0o777] {
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let result = command_store::commit(home.path(), &record, &record.auth().unwrap());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(std::fs::read_dir(home.path()).unwrap().next().is_none());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_command_store_refuses_linked_or_writable_owned_authority() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = command_store::private_test_home().expect("home");
+    let record = envelope(1);
+    command_store::commit(home.path(), &record, &record.auth().unwrap()).unwrap();
+    let path = home.path().join("auth.json");
+    let before = std::fs::read(&path).unwrap();
+    let alias = home.path().join("auth-alias");
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(command_store::read(home.path()).is_err());
+    std::fs::remove_file(alias).unwrap();
+    assert!(command_store::read(home.path()).unwrap().is_some());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(command_store::read(home.path()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_command_store_refuses_writable_owner_marker_without_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = command_store::private_test_home().expect("home");
+    let record = envelope(1);
+    command_store::commit(home.path(), &record, &record.auth().unwrap()).unwrap();
+    let marker = home.path().join(".external-auth-owner.json");
+    let before = std::fs::read(&marker).unwrap();
+    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(command_store::read(home.path()).is_err());
+    assert!(command_store::commit(home.path(), &record, &record.auth().unwrap()).is_err());
+    assert_eq!(std::fs::read(&marker).unwrap(), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_command_store_root_identity_is_refused_before_any_write() {
+    // The native envelope runner also selects this under root and under uid501
+    // with a child-only ambient DAC_OVERRIDE capability. Normal invocation
+    // verifies the supported, capability-free identity instead.
+    let home = command_store::private_test_home().expect("home");
+    let capability_probe = std::env::var_os("KCF_TEST_COMMAND_DAC_BYPASS").is_some();
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    if capability_probe {
+        assert_ne!(uid, 0, "capability cell must exercise a non-root identity");
+        let error = command_store::require_supported_home(home.path()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("effective or permitted Linux capabilities")
+        );
+    }
+    if uid == 0 || capability_probe {
+        let record = envelope(1);
+        assert_eq!(
+            command_store::commit(home.path(), &record, &record.auth().unwrap())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(std::fs::read_dir(home.path()).unwrap().next().is_none());
+    } else {
+        command_store::require_supported_home(home.path()).expect("non-root private home");
+    }
+}
+
+/// Configured only by the native envelope runner after it creates a synthetic
+/// uid502-owned directory. An unconfigured helper is not counted as evidence.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_foreign_home_fixture_refuses_before_lock_or_write() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(path) = std::env::var_os("KCF_TEST_COMMAND_FOREIGN_HOME") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let before = std::fs::symlink_metadata(&path).expect("foreign fixture metadata");
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    assert_ne!(before.uid(), unsafe { libc::geteuid() });
+    assert!(before.is_dir());
+    assert_eq!(before.mode() & 0o777, 0o700);
+    let record = envelope(1);
+    assert_eq!(
+        command_store::commit(&path, &record, &record.auth().unwrap())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let after = std::fs::symlink_metadata(&path).expect("unchanged foreign fixture");
+    assert_eq!(
+        (
+            before.dev(),
+            before.ino(),
+            before.uid(),
+            before.mode(),
+            before.mtime(),
+            before.mtime_nsec()
+        ),
+        (
+            after.dev(),
+            after.ino(),
+            after.uid(),
+            after.mode(),
+            after.mtime(),
+            after.mtime_nsec()
+        )
+    );
 }

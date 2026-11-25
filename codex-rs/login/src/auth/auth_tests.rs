@@ -3542,7 +3542,7 @@ mod managed_adoption;
 #[path = "cache_observation_tests.rs"]
 mod cache_observation;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn command_constructor_environment() -> Vec<EnvVarGuard> {
     vec![
         EnvVarGuard::set(
@@ -3558,7 +3558,7 @@ fn command_constructor_environment() -> Vec<EnvVarGuard> {
     ]
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[serial(codex_auth_env)]
 async fn command_shared_constructor_uses_owned_record_and_shared_authority_not_ambient_auth()
@@ -3566,7 +3566,7 @@ async fn command_shared_constructor_uses_owned_record_and_shared_authority_not_a
     let _environment = command_constructor_environment();
     let _ambient = EnvVarGuard::set(CODEX_ACCESS_TOKEN_ENV_VAR, "unusable-ambient-token");
     let _api = EnvVarGuard::set("OPENAI_API_KEY", "synthetic-ambient-api-key");
-    let home = tempdir()?;
+    let home = super::super::command_store::private_test_home()?;
     let record = super::command_cache_publication_tests::record(1);
     super::super::command_store::commit(home.path(), &record, &record.auth()?)?;
     let original = std::fs::read(home.path().join("auth.json"))?;
@@ -3606,7 +3606,7 @@ async fn command_shared_constructor_uses_owned_record_and_shared_authority_not_a
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[serial(codex_auth_env)]
 async fn command_shared_constructor_refuses_mode_before_missing_home_access() -> anyhow::Result<()>
@@ -3629,14 +3629,14 @@ async fn command_shared_constructor_refuses_mode_before_missing_home_access() ->
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[serial(codex_auth_env)]
 async fn command_shared_constructor_rejects_mismatched_owned_identity_without_fallback()
 -> anyhow::Result<()> {
     let _environment = command_constructor_environment();
     let _ambient = EnvVarGuard::set("OPENAI_API_KEY", "synthetic-fallback-must-not-win");
-    let home = tempdir()?;
+    let home = super::super::command_store::private_test_home()?;
     let record = super::command_cache_publication_tests::record(1);
     super::super::command_store::commit(home.path(), &record, &record.auth()?)?;
     let original = std::fs::read(home.path().join("auth.json"))?;
@@ -3652,7 +3652,7 @@ async fn command_shared_constructor_rejects_mismatched_owned_identity_without_fa
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[serial(codex_auth_env)]
 async fn command_shared_constructor_refuses_wif_conflict_before_command_storage()
@@ -3663,7 +3663,7 @@ async fn command_shared_constructor_refuses_wif_conflict_before_command_storage(
         OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR,
         "/nonexistent/synthetic-assertion",
     );
-    let home = tempdir()?;
+    let home = super::super::command_store::private_test_home()?;
     let absent = home.path().join("must-not-be-created");
     let result = AuthManager::shared_from_auth_config_with_modes(
         build_config(&absent, None, None).await,
@@ -3684,14 +3684,14 @@ async fn command_shared_constructor_refuses_wif_conflict_before_command_storage(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[serial(codex_auth_env)]
 async fn command_shared_constructor_keeps_partial_wif_configuration_fail_closed()
 -> anyhow::Result<()> {
     let _environment = command_constructor_environment();
     let _rule = EnvVarGuard::set(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "synthetic-rule");
-    let home = tempdir()?;
+    let home = super::super::command_store::private_test_home()?;
     let absent = home.path().join("must-not-be-created");
     let result = AuthManager::shared_from_auth_config_with_modes(
         build_config(&absent, None, None).await,
