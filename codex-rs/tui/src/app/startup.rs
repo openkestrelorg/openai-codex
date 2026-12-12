@@ -1331,6 +1331,7 @@ See the Codex keymap documentation for supported actions and examples."
         #[cfg(debug_assertions)]
         let pre_loop_exit_reason: Option<ExitReason> = None;
 
+        let workgroups_client = startup_try!(crate::workgroups_client::Observation::from_env());
         let mut backends =
             super::backend_sessions::BackendSessions::from_initial(app_server, other_backends);
         if matches!(
@@ -1346,6 +1347,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         backends.settings = backend_settings;
 
+        let initial_backend = backends.displayed_owner();
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
@@ -1515,7 +1517,29 @@ See the Codex keymap documentation for supported actions and examples."
                     .chat_widget
                     .rate_limit_refresh_interval()
                     .and_then(|interval| app.rate_limit_refresh_state.poll_deadline(interval));
+                // Resolve the visible, live thread on the original connection at the
+                // point the TUI handles the observation. A picker, replay, or
+                // reconnect cannot attest the current retirement target.
+                let visible = app.active_thread_id.filter(|id| {
+                    workgroups_client.is_some()
+                        && displayed_owner == initial_backend
+                        && backends.is_listening(displayed_owner)
+                        && !app.reconnect.offline
+                        && !has_pending_app_events
+                        && app.pending_thread_switch_resets == 0
+                        && !app.chat_widget.has_active_view()
+                        && !app.chat_widget.has_provider_error()
+                        && app.overlay.is_none()
+                        && app.chat_widget.thread_id() == Some(*id)
+                        && app.thread_event_channels.get(id).is_some_and(|channel| {
+                            channel.attachment() == super::ThreadEventAttachment::Live
+                        })
+                });
                 let control = select! {
+                    () = crate::workgroups_client::observe(&workgroups_client, visible) => {
+                        AppRunControl::Continue
+                    }
+
                     result = async {
                         match app.daemon_restart.as_mut() {
                             Some(task) => task.await,
