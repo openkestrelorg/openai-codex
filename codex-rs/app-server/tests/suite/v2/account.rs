@@ -104,7 +104,7 @@ fn expected_workspace_routing(
 #[path = "account_enterprise_tests.rs"]
 mod enterprise_tests;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "account_command_auth_tests.rs"]
 mod command_auth_tests;
 

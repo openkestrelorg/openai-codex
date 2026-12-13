@@ -590,6 +590,6 @@ mod auth_refresh_tests;
 #[path = "auth_tests.rs"]
 mod tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[path = "command_auth_joint_tests.rs"]
 mod command_auth_joint_tests;

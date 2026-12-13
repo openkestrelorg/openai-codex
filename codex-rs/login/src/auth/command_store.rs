@@ -15,6 +15,64 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
 
+/// Command ownership relies on real DAC enforcement, rather than a mode-bit
+/// promise made by a root or capability-bearing process. Ordinary native auth
+/// does not use this opt-in check.
+#[cfg(target_os = "linux")]
+pub(super) fn require_supported_home(home: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut real = 0;
+    let mut effective = 0;
+    let mut saved = 0;
+    // SAFETY: each pointer names an initialized uid_t output for getresuid.
+    if unsafe { libc::getresuid(&mut real, &mut effective, &mut saved) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if real == 0 || real != effective || real != saved {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "command auth requires one non-root Linux user identity",
+        ));
+    }
+    let mut header = [0x2008_0522_u32, 0]; // Linux capability ABI v3, current thread.
+    let mut sets = [[0_u32; 3]; 2];
+    // SAFETY: ABI v3 has a two-u32 header and two effective/permitted/inheritable entries.
+    if unsafe { libc::syscall(libc::SYS_capget, header.as_mut_ptr(), sets.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if sets
+        .into_iter()
+        .any(|[effective, permitted, _]| effective != 0 || permitted != 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "command auth requires no effective or permitted Linux capabilities",
+        ));
+    }
+    let info = std::fs::symlink_metadata(home)?;
+    if !info.file_type().is_dir() || info.uid() != effective || info.mode() & 0o777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "command auth requires a private user-owned Linux home",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn require_supported_home(_home: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A deliberate private-home fixture; tempfile defaults inherit the process umask.
+#[cfg(all(test, unix))]
+pub(super) fn private_test_home() -> io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
 fn marker_present(home: &Path) -> io::Result<bool> {
     match std::fs::symlink_metadata(home.join(".external-auth-owner.json")) {
         Ok(_) => Ok(true),
@@ -42,6 +100,14 @@ pub(super) fn read(home: &Path) -> io::Result<Option<Envelope>> {
         }
         return Ok(None);
     };
+    require_supported_home(home)?;
+    #[cfg(target_os = "linux")]
+    if !is_protected(&home.join("auth.json")) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "owned Linux auth record is not protected",
+        ));
+    }
     let record: Envelope = serde_json::from_value(owner.clone())
         .map_err(|_| io::Error::other("invalid external owner"))?;
     let stored: super::AuthDotJson = serde_json::from_value(value.clone())
@@ -107,6 +173,7 @@ pub(super) fn commit(home: &Path, envelope: &Envelope, auth: &CodexAuth) -> io::
     if auth.api_auth_mode() != expected_auth.api_auth_mode() || supplied_state != expected_state {
         return Err(io::Error::other("external credential and envelope diverge"));
     }
+    require_supported_home(home)?;
     let guard = lock(home)?;
     if marker_present(home)? && read(home)?.is_none() {
         return Err(io::Error::other("owned authority is unavailable"));
@@ -238,6 +305,13 @@ fn validate_existing_marker(home: &Path, envelope: &Envelope) -> io::Result<bool
     if !metadata.file_type().is_file() {
         return Err(io::Error::other("invalid ownership marker type"));
     }
+    #[cfg(target_os = "linux")]
+    if !is_protected(&path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Linux ownership marker is not protected",
+        ));
+    }
     let current: Value = serde_json::from_slice(&std::fs::read(path)?)
         .map_err(|_| io::Error::other("invalid ownership marker"))?;
     if current != marker_identity(envelope) {
@@ -272,12 +346,20 @@ pub(super) fn recover_marker(home: &Path, expected: &Envelope) -> io::Result<()>
 #[cfg(unix)]
 pub(super) fn is_protected(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|info| info.file_type().is_file() && info.permissions().mode() & 0o777 == 0o400)
-        && OpenOptions::new()
-            .write(true)
-            .open(path)
-            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+    std::fs::symlink_metadata(path).is_ok_and(|info| {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: geteuid has no arguments and cannot fail.
+            if info.uid() != unsafe { libc::geteuid() } || info.nlink() != 1 {
+                return false;
+            }
+        }
+        info.file_type().is_file() && info.permissions().mode() & 0o777 == 0o400
+    }) && OpenOptions::new()
+        .write(true)
+        .open(path)
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 #[cfg(not(unix))]

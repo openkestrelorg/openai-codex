@@ -130,7 +130,9 @@ impl CommandSource {
         if !crate::COMMAND_AUTH_COMPILED_SUPPORTED
             || config.auth_credentials_store_mode != AuthCredentialsStoreMode::File
         {
-            return Err(io::Error::other("command auth requires macOS File storage"));
+            return Err(io::Error::other(
+                "command auth requires supported macOS or Linux File storage",
+            ));
         }
         let required = |key| {
             std::env::var(key)
@@ -146,6 +148,7 @@ impl CommandSource {
             account: required("CODEX_CHATGPT_AUTH_ACCOUNT")?,
             principal: required("CODEX_CHATGPT_AUTH_PRINCIPAL")?,
         };
+        command_store::require_supported_home(&selection.home)?;
         if !config.is_login_method_allowed(codex_protocol::config_types::ForcedLoginMethod::Chatgpt)
             || config
                 .effective_chatgpt_workspaces()

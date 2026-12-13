@@ -32,6 +32,9 @@ pub enum PeerExecutableIdentity {
 const MAX_CODE_DIRECTORY_HASH_BYTES: usize = 64;
 
 impl PeerExecutableIdentity {
+    /// Compiled support only: Linux additionally requires SO_PEERPIDFD and readable procfs.
+    pub const COMPILED_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
     /// Captures the daemon image before its listener is published. Public so
     /// a consumer crate's own self-describing target evidence (Issue 05
     /// Slice 2, `CODEX-I05-S02-R004`) can reuse the identical platform-correct
@@ -105,7 +108,175 @@ pub(crate) fn identities_match(
     running == peer
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::PeerExecutableIdentity;
+    use codex_uds::UnixStream;
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::FromRawFd;
+    use std::os::fd::OwnedFd;
+
+    pub(super) fn running_process_identity() -> io::Result<PeerExecutableIdentity> {
+        PeerExecutableIdentity::from_metadata(std::fs::metadata("/proc/self/exe")?)
+    }
+
+    fn peer_pidfd(stream: &UnixStream) -> io::Result<OwnedFd> {
+        let mut descriptor: libc::c_int = -1;
+        let expected = std::mem::size_of_val(&descriptor) as libc::socklen_t;
+        let mut length = expected;
+        // SAFETY: descriptor is a correctly sized writable int output; length
+        // describes it. A successful SO_PEERPIDFD transfers one owned descriptor.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERPIDFD,
+                (&mut descriptor as *mut libc::c_int).cast(),
+                &mut length,
+            )
+        };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            return Err(if error.raw_os_error() == Some(libc::ENOPROTOOPT) {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Linux peer identity requires SO_PEERPIDFD",
+                )
+            } else {
+                error
+            });
+        }
+        if descriptor < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "missing Linux peer pidfd",
+            ));
+        }
+        // SAFETY: success transferred this nonnegative descriptor, uniquely owned here.
+        let peer = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        if length != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid Linux peer pidfd size",
+            ));
+        }
+        Ok(peer)
+    }
+
+    fn pid_from_fdinfo(info: &str) -> io::Result<libc::pid_t> {
+        let mut values = info.lines().filter_map(|line| line.strip_prefix("Pid:"));
+        let pid = values
+            .next()
+            .and_then(|value| value.trim().parse::<libc::pid_t>().ok());
+        match pid {
+            Some(pid) if pid > 0 && values.next().is_none() => Ok(pid),
+            _ => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Linux peer process is unavailable in this procfs",
+            )),
+        }
+    }
+
+    pub(super) fn peer_executable_identity(
+        stream: &UnixStream,
+    ) -> io::Result<Option<PeerExecutableIdentity>> {
+        let peer = peer_pidfd(stream)?;
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", peer.as_raw_fd()))?;
+        let pid = pid_from_fdinfo(&info)?;
+        // The open pins the executable. The post-open liveness check ties the
+        // numeric procfs lookup to this peer process rather than a reused PID.
+        // Linux does not provide a connect-time executable/exec-generation token:
+        // this proves the peer's image at inspection, not at connect or after it.
+        let executable = std::fs::File::open(format!("/proc/{pid}/exe"))?;
+        let identity = PeerExecutableIdentity::from_metadata(executable.metadata()?)?;
+        let mut poll = libc::pollfd {
+            fd: peer.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll names one initialized pollfd and never waits (timeout 0).
+        let result = unsafe { libc::poll(&mut poll, 1, 0) };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if result != 0 || poll.revents != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Linux peer exited during identity verification",
+            ));
+        }
+        Ok(Some(identity))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn peer_that_exits_before_accept_helper() {
+            let Some(path) = std::env::var_os("KCF_TEST_PIDFD_EXIT_SOCKET") else {
+                return;
+            };
+            let _stream = UnixStream::connect(path)
+                .await
+                .expect("connect fixture socket");
+        }
+
+        #[tokio::test]
+        async fn exited_socket_peer_cannot_be_replaced_by_a_numeric_pid_lookup() {
+            let home = tempfile::tempdir().expect("fixture home");
+            let socket = home.path().join("peer.sock");
+            let mut listener = codex_uds::UnixListener::bind(&socket)
+                .await
+                .expect("listener");
+            let output = std::process::Command::new(
+                std::env::current_exe().expect("test executable"),
+            )
+            .env_clear()
+            .env("KCF_TEST_PIDFD_EXIT_SOCKET", &socket)
+            .args([
+                "--exact",
+                "transport::provenance::platform::tests::peer_that_exits_before_accept_helper",
+                "--nocapture",
+            ])
+            .output()
+            .expect("child process");
+            assert!(
+                output.status.success(),
+                "helper failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            // output() reaped the peer before accept. This is an actual socket
+            // negative control, not a claim that the test forces PID reuse.
+            let stream = listener.accept().await.expect("queued connection");
+            assert!(peer_executable_identity(&stream).is_err());
+        }
+
+        #[test]
+        fn pidfd_info_requires_one_visible_live_process() {
+            assert_eq!(
+                pid_from_fdinfo("pos:\t0\nPid:\t123\nNSpid:\t123\n").unwrap(),
+                123
+            );
+            for info in [
+                "Pid:\t0\n",
+                "Pid:\t-1\n",
+                "Pid:\tbad\n",
+                "NSpid:\t123\n",
+                "Pid:\t123\nPid:\t456\n",
+            ] {
+                assert_eq!(
+                    pid_from_fdinfo(info).unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 mod platform {
     use super::PeerExecutableIdentity;
     use codex_uds::UnixStream;

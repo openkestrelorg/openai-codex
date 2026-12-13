@@ -47,7 +47,9 @@ pub(super) fn report(args: Vec<OsString>) -> Result<serde_json::Value, clap::Err
     if codex_login::COMMAND_AUTH_COMPILED_SUPPORTED {
         capabilities.push("command-chatgpt-auth");
     }
-    capabilities.push("same-image-unix-peer");
+    if codex_app_server::PeerExecutableIdentity::COMPILED_SUPPORTED {
+        capabilities.push("same-image-unix-peer");
+    }
     Ok(
         serde_json::json!({"version":1,"capabilities":capabilities,"commands":commands,"options":options,"features":codex_features::FEATURES.iter().map(|feature|feature.key).collect::<Vec<_>>(),"parsedCommand":parsed_command,"hasRemoteOverride":has_remote_override,"unsafeOverrides":unsafe_overrides}),
     )
@@ -75,14 +77,16 @@ mod tests {
                 .iter()
                 .any(|name| name == "cache-auth-observation")
         );
-        assert!(
+        assert_eq!(
             capabilities
                 .iter()
-                .any(|name| name == "same-image-unix-peer")
+                .any(|name| name == "same-image-unix-peer"),
+            codex_app_server::PeerExecutableIdentity::COMPILED_SUPPORTED
         );
         assert_eq!(
             capabilities.len(),
-            2 + usize::from(codex_login::COMMAND_AUTH_COMPILED_SUPPORTED)
+            1 + usize::from(codex_login::COMMAND_AUTH_COMPILED_SUPPORTED)
+                + usize::from(codex_app_server::PeerExecutableIdentity::COMPILED_SUPPORTED)
         );
         assert!(
             value["commands"]

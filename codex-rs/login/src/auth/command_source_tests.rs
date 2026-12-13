@@ -1,7 +1,6 @@
 use super::*;
 use base64::Engine;
 use pretty_assertions::assert_eq;
-use tempfile::TempDir;
 
 fn envelope(generation: u64) -> Envelope {
     envelope_with_expiration(generation, chrono::Utc::now().timestamp() + 3600)
@@ -47,7 +46,7 @@ fn session_with_state(home: &std::path::Path, record: Envelope) -> CommandSource
 #[cfg(unix)]
 #[tokio::test]
 async fn command_source_does_not_reuse_rejected_newer_disk_credential() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let old = envelope(1);
     let newer = envelope(2);
     command_store::commit(home.path(), &newer, &newer.auth().expect("new auth"))
@@ -63,7 +62,7 @@ async fn command_source_does_not_reuse_rejected_newer_disk_credential() {
 #[cfg(unix)]
 #[tokio::test]
 async fn command_source_coalesces_old_rejection_onto_unrejected_newer_disk_credential() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let old = envelope(1);
     let newer = envelope(2);
     command_store::commit(home.path(), &newer, &newer.auth().expect("new auth"))
@@ -79,7 +78,7 @@ async fn command_source_coalesces_old_rejection_onto_unrejected_newer_disk_crede
 #[cfg(unix)]
 #[tokio::test]
 async fn command_source_rejection_capacity_cannot_leave_rejected_current_auth_usable() {
-    let home = TempDir::new().expect("home");
+    let home = command_store::private_test_home().expect("home");
     let current = envelope(2);
     let auth = current.auth().expect("current auth");
     command_store::commit(home.path(), &current, &auth).expect("commit");
@@ -115,7 +114,7 @@ fn command_selection_requires_the_external_token_mode_before_source_io() {
 #[cfg(unix)]
 #[test]
 fn command_source_accepts_only_its_selected_complete_principal() {
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     let source = session_with_state(home.path(), record.clone());
     let auth = record.auth().unwrap();
@@ -140,7 +139,7 @@ fn cache_guard_retains_source_state_and_the_actual_native_writer_domain() {
     use super::super::storage::ManagedAuthStorageError;
     use super::super::storage::ManagedAuthStorageFailure;
     use super::super::storage::acquire_command_auth_source;
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     let auth = record.auth().unwrap();
     command_store::commit(home.path(), &record, &auth).unwrap();
@@ -165,7 +164,7 @@ fn cache_guard_retains_source_state_and_the_actual_native_writer_domain() {
 #[cfg(unix)]
 #[test]
 fn cache_guard_refuses_a_newer_durable_generation_before_cache_install() {
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let old = envelope(1);
     let auth = old.auth().unwrap();
     command_store::commit(home.path(), &old, &auth).unwrap();
@@ -187,7 +186,7 @@ fn cache_guard_refuses_a_newer_durable_generation_before_cache_install() {
 #[tokio::test]
 async fn lost_live_ownership_is_not_cached_success_or_transient_fallback() {
     for remaining in [3600, 60] {
-        let home = TempDir::new().unwrap();
+        let home = command_store::private_test_home().unwrap();
         let record = envelope_with_expiration(1, chrono::Utc::now().timestamp() + remaining);
         command_store::commit(home.path(), &record, &record.auth().unwrap()).unwrap();
         let source = session_with_state(home.path(), record);
@@ -205,7 +204,7 @@ async fn lost_live_ownership_is_not_cached_success_or_transient_fallback() {
 #[tokio::test]
 async fn newer_expired_durable_ownership_is_imported_only_for_renewal() {
     use std::os::unix::fs::PermissionsExt;
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let old = envelope(1);
     command_store::commit(home.path(), &old, &old.auth().unwrap()).unwrap();
     let source = session_with_state(home.path(), old);
@@ -239,7 +238,7 @@ async fn newer_expired_durable_ownership_is_imported_only_for_renewal() {
 #[test]
 fn cache_guard_refuses_absent_mismatched_rejected_or_unprotected_credentials() {
     use std::os::unix::fs::PermissionsExt;
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     let auth = record.auth().unwrap();
     command_store::commit(home.path(), &record, &auth).unwrap();
@@ -270,7 +269,7 @@ fn cache_guard_refuses_absent_mismatched_rejected_or_unprotected_credentials() {
 #[cfg(unix)]
 #[test]
 fn poisoned_source_state_refuses_publication_without_repair() {
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     let auth = record.auth().unwrap();
     command_store::commit(home.path(), &record, &auth).unwrap();
@@ -292,7 +291,7 @@ fn poisoned_source_state_refuses_publication_without_repair() {
 #[test]
 fn retained_cache_guard_detects_replaced_native_lock_inode() {
     use std::os::unix::fs::OpenOptionsExt;
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     let auth = record.auth().unwrap();
     command_store::commit(home.path(), &record, &auth).unwrap();
@@ -325,7 +324,7 @@ fn expired_envelope_retains_valid_ownership_but_never_constructs_usable_auth() {
 #[cfg(unix)]
 #[tokio::test]
 async fn command_gate_timeout_refuses_without_invoking_the_provider() {
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     command_store::commit(home.path(), &record, &record.auth().unwrap()).unwrap();
     let before = std::fs::read(home.path().join("auth.json")).unwrap();
@@ -363,7 +362,7 @@ async fn provider_exchange_timeout_reaps_the_process_group_before_returning() {
         }
     }
 
-    let home = TempDir::new().unwrap();
+    let home = command_store::private_test_home().unwrap();
     let record = envelope(1);
     command_store::commit(home.path(), &record, &record.auth().unwrap()).unwrap();
     let before = std::fs::read(home.path().join("auth.json")).unwrap();
@@ -423,4 +422,59 @@ async fn provider_exchange_timeout_reaps_the_process_group_before_returning() {
         std::fs::read(home.path().join("auth.json")).unwrap(),
         before
     );
+}
+
+/// Environment is confined to a child test process: selection must use the real
+/// environment reader without racing unrelated authentication tests.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_private_file_command_selection_accepts_the_owned_current_record() {
+    const CHILD: &str = "KCF_TEST_LINUX_COMMAND_SELECTION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "auth::command_source::tests::linux_private_file_command_selection_accepts_the_owned_current_record",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CODEX_CHATGPT_AUTH_COMMAND", "/unused-synthetic-command")
+            .env("CODEX_CHATGPT_AUTH_BINDING", "fixture#example")
+            .env("CODEX_CHATGPT_AUTH_SOURCE", "source")
+            .env("CODEX_CHATGPT_AUTH_ACCOUNT", "account")
+            .env("CODEX_CHATGPT_AUTH_PRINCIPAL", "principal")
+            .output()
+            .expect("child test process");
+        assert!(
+            output.status.success(),
+            "selection child failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let home = command_store::private_test_home().expect("private home");
+    let record = envelope(1);
+    command_store::commit(
+        home.path(),
+        &record,
+        &record.auth().expect("synthetic auth"),
+    )
+    .expect("protected seed");
+    let config = AuthConfig {
+        codex_home: home.path().to_path_buf(),
+        auth_credentials_store_mode: AuthCredentialsStoreMode::File,
+        keyring_backend_kind: codex_config::types::AuthKeyringBackendKind::Direct,
+        forced_login_method: None,
+        forced_chatgpt_workspace_id: None,
+        managed_auth_policy: Default::default(),
+        chatgpt_base_url: None,
+        auth_route_config: crate::test_support::transport_default_auth_route_config(),
+    };
+    let selected = CommandSource::selected(&config, None)
+        .expect("non-root protected Linux File selection")
+        .expect("command source selected");
+    assert!(selected.state.lock().expect("state").as_ref() == Some(&record));
 }

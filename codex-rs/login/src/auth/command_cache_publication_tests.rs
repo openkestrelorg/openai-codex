@@ -32,6 +32,11 @@ pub(super) fn selected_fixture(
     home: &Path,
     record: Envelope,
 ) -> (Arc<CommandSource>, Arc<AuthManager>) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let auth = record.auth().unwrap();
     command_store::commit(home, &record, &auth).unwrap();
     let source = Arc::new(CommandSource::for_owner_tests(home, record));
